@@ -1,0 +1,87 @@
+{
+  "name": "futu",
+  "description": "Futubull/Futu information enquiry through Futu OpenD and MCP.",
+  "transport": "stdio",
+  "host": "your-mac-host",
+  "localCommand": "~/vscode/futu-mcp/scripts/run-mcp-readonly.sh",
+  "remoteCommand": "ssh your-mac-host ~/vscode/futu-mcp/scripts/run-mcp-readonly.sh",
+  "requires": {
+    "opend": {
+      "host": "127.0.0.1",
+      "port": 11111,
+      "checkCommand": "~/vscode/futu-mcp/scripts/check-opend.sh",
+      "startCommand": "~/vscode/futu-mcp/scripts/start-opend-gui.sh"
+    }
+  },
+  "safetyDefaults": {
+    "FUTU_ENABLE_TRADING": "0",
+    "FUTU_TRADE_ENV": "SIMULATE"
+  },
+  "skillCapabilities": {
+    "skillsDirectory": "~/.codex/skills",
+    "agentSkills": [
+      {
+        "name": "News Search",
+        "skillName": "futu-news-search",
+        "path": "~/.codex/skills/futu-news-search",
+        "capability": "Search Futu news, announcements, and research reports."
+      },
+      {
+        "name": "Stock News Digest",
+        "skillName": "futu-stock-digest",
+        "path": "~/.codex/skills/futu-stock-digest",
+        "capability": "Interpret latest public news for one stock."
+      },
+      {
+        "name": "Comment Sentiment",
+        "skillName": "futu-comment-sentiment",
+        "path": "~/.codex/skills/futu-comment-sentiment",
+        "capability": "Summarize Futu community/feed sentiment."
+      },
+      {
+        "name": "Capital Anomaly Detection",
+        "skillName": "futu-capital-anomaly",
+        "path": "~/.codex/skills/futu-capital-anomaly",
+        "capability": "Detect capital-flow anomalies."
+      },
+      {
+        "name": "Derivatives Anomaly Detection",
+        "skillName": "futu-derivatives-anomaly",
+        "path": "~/.codex/skills/futu-derivatives-anomaly",
+        "capability": "Detect derivatives and unusual options anomalies."
+      },
+      {
+        "name": "Technical Anomaly Detection",
+        "skillName": "futu-technical-anomaly",
+        "path": "~/.codex/skills/futu-technical-anomaly",
+        "capability": "Detect technical-analysis anomalies."
+      },
+      {
+        "name": "OpenAPI Skills",
+        "skillName": "futuapi",
+        "path": "~/.codex/skills/futuapi",
+        "capability": "Futu OpenAPI workflow guidance and API reference."
+      },
+      {
+        "name": "OpenD Installation",
+        "skillName": "install-futu-opend",
+        "path": "~/.codex/skills/install-futu-opend",
+        "capability": "Install or update Futu OpenD and futu-api SDK."
+      }
+    ],
+    "nativeMcpBridgeTools": [
+      "get_futu_skill_capabilities",
+      "search_futu_news",
+      "get_futu_stock_feed",
+      "get_financial_unusual",
+      "get_derivative_unusual",
+      "get_technical_unusual"
+    ]
+  },
+  "notes": [
+    "MCP clients discover exposed tools by connecting to the server and calling tools/list.",
+    "Use get_futu_skill_capabilities to inspect installed Futu skills and their MCP bridge tools.",
+    "Search and sentiment bridge tools return upstream Futu endpoint data; agents should apply the installed skill formatting rules.",
+    "There is no universal OS-wide MCP registry; each agent/client needs this server in its MCP config or needs to be pointed at this folder."
+  ]
+}
