@@ -1,0 +1,27 @@
+# Local secrets and machine-specific configuration
+.env
+.env.*
+!.env.example
+.vscode/
+mcp.local.json
+
+# Python/runtime environments
+.venv/
+bin/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Downloaded vendor/runtime artifacts
+downloads/
+opend/
+
+# Generated portfolio data, logs, and transient output
+work/
+outputs/
+logs/
+*.log
+*.pid
+
+# macOS/editor noise
+.DS_Store
