@@ -64,9 +64,12 @@ bridges:
 - `get_financial_unusual`
 - `get_derivative_unusual`
 - `get_technical_unusual`
+- `get_hsbc_wayfoong_gold_quote`
 
 Search and sentiment tools return upstream Futu endpoint data for the agent to
-format. The anomaly tools call OpenD directly through the Futu SDK.
+format. The anomaly tools call OpenD directly through the Futu SDK. The
+Wayfoong tool fetches HSBC Statement Gold quote data without requiring manual
+web search.
 
 ## MCP Client Command
 
@@ -123,12 +126,22 @@ Open it from this repo:
 ~/vscode/futu-mcp/scripts/open-portfolio-google-sheet.sh
 ```
 
-Refresh the read-only portfolio reconciliation, append a snapshot to the local
-history, and generate a Google Sheets update payload:
+Refresh the read-only portfolio reconciliation, append a row to the local
+snapshot history, and generate a Google Sheets update payload:
 
 ```sh
 ~/vscode/futu-mcp/scripts/update-portfolio-google-sheet.py
 ```
+
+The Google Sheet also includes the external HSBC Wayfoong Statement Gold holding
+configured by `FUTU_PORTFOLIO_HSBC_MACE_QTY` (from .env). The updater fetches
+the latest HSBC paper-gold bank-buy quote per mace and converts the holding to
+USD using the HKD/USD rate implied by the Futu account asset rows. The default
+cost basis is `FUTU_PORTFOLIO_HSBC_MACE_COST_HKD=0.0`, so portfolio P/L
+includes the MACE mark-to-market change. The purchase is also emitted into
+Deals, Orders, and Cashflows using
+`FUTU_PORTFOLIO_HSBC_MACE_PURCHASE_DATE=1970-01-01`. Set
+`FUTU_PORTFOLIO_HSBC_MACE_PRICE_HKD` to force a manual bank-buy price.
 
 `scripts/update-portfolio-google-sheet.sh` remains as a compatibility launcher
 for existing scheduled jobs and older notes.
@@ -164,8 +177,10 @@ write and leaves a structured payload at:
 ```
 
 Normal refreshes use `FUTU_PORTFOLIO_SHEETS_EXPORT_MODE=latest`, which updates
-current tabs plus only the newest snapshot-history row. Use a full workbook
-rewrite only when repairing the sheet layout:
+current tabs plus only the newest snapshot-history row after the destination
+sheet has been seeded. On a new or unseeded sheet, the first latest-mode apply
+backfills the full Snapshot History tab and then returns to lightweight updates.
+Use a full workbook rewrite when manually repairing the sheet layout:
 
 ```sh
 FUTU_PORTFOLIO_SHEETS_EXPORT_MODE=full \

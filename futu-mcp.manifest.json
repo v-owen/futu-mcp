@@ -75,7 +75,8 @@
       "get_futu_stock_feed",
       "get_financial_unusual",
       "get_derivative_unusual",
-      "get_technical_unusual"
+      "get_technical_unusual",
+      "get_hsbc_wayfoong_gold_quote"
     ]
   },
   "notes": [

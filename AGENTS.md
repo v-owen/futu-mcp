@@ -46,6 +46,7 @@ backends:
 - `get_financial_unusual`
 - `get_derivative_unusual`
 - `get_technical_unusual`
+- `get_hsbc_wayfoong_gold_quote`
 
 ## Server
 
@@ -107,6 +108,7 @@ Useful tools include:
 - `get_financial_unusual`
 - `get_derivative_unusual`
 - `get_technical_unusual`
+- `get_hsbc_wayfoong_gold_quote`
 - `get_current_time`
 - `subscribe`
 - `get_stock_quote`
