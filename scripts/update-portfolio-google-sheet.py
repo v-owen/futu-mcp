@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -50,6 +51,24 @@ def env(name: str, default: str = "") -> str:
 def default_path(env_name: str, relative_path: str) -> Path:
     value = env(env_name)
     return Path(value).expanduser() if value else ROOT_DIR / relative_path
+
+
+def snapshot_history_path() -> Path:
+    value = env("FUTU_SNAPSHOT_HISTORY")
+    if value:
+        return Path(value).expanduser()
+
+    legacy_value = env("FUTU_PORTFOLIO_HISTORY")
+    if legacy_value:
+        return Path(legacy_value).expanduser()
+
+    path = ROOT_DIR / "work" / "snapshot-history.jsonl"
+    legacy_path = ROOT_DIR / "work" / "portfolio-history.jsonl"
+    if legacy_path.exists() and not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(legacy_path), str(path))
+        log(f"Migrated legacy history file to snapshot history: {path}")
+    return path
 
 
 def parse_date(value: Any) -> date | None:
@@ -148,7 +167,7 @@ def run_stage(label: str, command: list[str]) -> None:
     raise SystemExit(status)
 
 
-def run_apply_stage(payload_path: Path) -> None:
+def run_apply_stage(payload_path: Path) -> bool:
     started = time.monotonic()
     log("START apply Google Sheets batch update")
     result = subprocess.run(
@@ -163,7 +182,7 @@ def run_apply_stage(payload_path: Path) -> None:
     if result.returncode == 0:
         log(f"DONE apply Google Sheets batch update ({elapsed}s): {output}")
         print(f"updated {spreadsheet_url(payload_path)}")
-        return
+        return True
 
     if result.returncode == 2:
         log(f"SKIPPED apply Google Sheets batch update ({elapsed}s): missing auth")
@@ -171,7 +190,7 @@ def run_apply_stage(payload_path: Path) -> None:
         print(f"open {spreadsheet_url(payload_path)}")
         if output:
             print(output, file=sys.stderr)
-        return
+        return False
 
     log(f"FAILED apply Google Sheets batch update ({elapsed}s, exit {result.returncode})")
     if output:
@@ -179,11 +198,31 @@ def run_apply_stage(payload_path: Path) -> None:
     raise SystemExit(result.returncode)
 
 
-def spreadsheet_url(payload_path: Path) -> str:
+def load_payload(payload_path: Path) -> dict[str, Any]:
     try:
-        payload = json.loads(payload_path.read_text(encoding="utf-8"))
+        return json.loads(payload_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return ""
+        return {}
+
+
+def mark_snapshot_history_seeded(config_path: Path, payload_path: Path) -> None:
+    payload = load_payload(payload_path)
+    if payload.get("snapshot_history_mode") != "full":
+        return
+
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        log(f"Could not mark Snapshot History as seeded: {exc}")
+        return
+
+    config["snapshot_history_seeded_at"] = datetime.now().isoformat(timespec="seconds")
+    config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    log(f"Marked Snapshot History as seeded in {config_path}")
+
+
+def spreadsheet_url(payload_path: Path) -> str:
+    payload = load_payload(payload_path)
     return str(payload.get("spreadsheet_url", ""))
 
 
@@ -191,7 +230,7 @@ def main() -> None:
     load_dotenv(env("FUTU_MCP_ENV_FILE") or None)
 
     reconcile_json = default_path("FUTU_RECONCILE_JSON", "work/reconcile-latest.json")
-    history_jsonl = default_path("FUTU_PORTFOLIO_HISTORY", "work/portfolio-history.jsonl")
+    snapshot_history_jsonl = snapshot_history_path()
     sheets_config = default_path("FUTU_PORTFOLIO_GOOGLE_SHEET_CONFIG", "work/portfolio-google-sheet.json")
     sheets_payload = default_path("FUTU_PORTFOLIO_GOOGLE_SHEETS_PAYLOAD", "work/portfolio-google-sheets-batch.json")
     sheets_export_mode = env("FUTU_PORTFOLIO_SHEETS_EXPORT_MODE", "latest")
@@ -227,7 +266,7 @@ def main() -> None:
                     f"buffer_days={env('FUTU_CASHFLOW_START_BUFFER_DAYS', '7')}"
                 )
             log(f"Reconcile JSON: {reconcile_json}")
-            log(f"History JSONL: {history_jsonl}")
+            log(f"Snapshot History JSONL: {snapshot_history_jsonl}")
             log(f"Sheets config: {sheets_config}")
             log(f"Sheets payload: {sheets_payload}")
 
@@ -273,7 +312,7 @@ def main() -> None:
                     "--input",
                     str(reconcile_json),
                     "--history",
-                    str(history_jsonl),
+                    str(snapshot_history_jsonl),
                     "--config",
                     str(sheets_config),
                     "--output",
@@ -285,7 +324,8 @@ def main() -> None:
             )
 
             if env("APPLY_GOOGLE_SHEETS", "1") == "1":
-                run_apply_stage(sheets_payload)
+                if run_apply_stage(sheets_payload):
+                    mark_snapshot_history_seeded(sheets_config, sheets_payload)
             else:
                 log("SKIPPED apply Google Sheets batch update: APPLY_GOOGLE_SHEETS=0")
                 print(f"payload {sheets_payload}")

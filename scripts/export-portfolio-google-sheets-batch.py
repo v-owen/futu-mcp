@@ -143,6 +143,8 @@ def request_for_latest_history_row(sheet_id: int, history: list[dict[str, Any]])
     if len(rows) <= 2:
         return request_for_sheet("Snapshot History", sheet_id, rows)
 
+    col_count = len(rows[0])
+    notes_column_index = col_count - 1
     latest_row_index = len(history)
     previous_row_index = latest_row_index - 1
     latest_row = {"values": [cell_to_google(cell) for cell in rows[-1]]}
@@ -154,7 +156,7 @@ def request_for_latest_history_row(sheet_id: int, history: list[dict[str, Any]])
                     "sheetId": sheet_id,
                     "gridProperties": {
                         "rowCount": max(len(history) + 25, 100),
-                        "columnCount": 22,
+                        "columnCount": max(col_count + 3, 20),
                         "frozenRowCount": 1,
                     },
                 },
@@ -167,8 +169,8 @@ def request_for_latest_history_row(sheet_id: int, history: list[dict[str, Any]])
                     "sheetId": sheet_id,
                     "startRowIndex": previous_row_index,
                     "endRowIndex": previous_row_index + 1,
-                    "startColumnIndex": 18,
-                    "endColumnIndex": 19,
+                    "startColumnIndex": notes_column_index,
+                    "endColumnIndex": notes_column_index + 1,
                 },
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": ""}}]}],
                 "fields": "userEnteredValue",
@@ -181,7 +183,7 @@ def request_for_latest_history_row(sheet_id: int, history: list[dict[str, Any]])
                     "startRowIndex": latest_row_index,
                     "endRowIndex": latest_row_index + 1,
                     "startColumnIndex": 0,
-                    "endColumnIndex": 19,
+                    "endColumnIndex": col_count,
                 },
                 "rows": [latest_row],
                 "fields": "userEnteredValue,userEnteredFormat.numberFormat",
@@ -198,12 +200,16 @@ def build_payload(input_path: Path, history_path: Path, config_path: Path, appen
     if not history:
         history = [snapshot]
 
+    snapshot_history_mode = mode
+    if mode == "latest" and len(history) > 1 and not config.get("snapshot_history_seeded_at"):
+        snapshot_history_mode = "full"
+
     rows_by_sheet = sheet_rows(snapshot, history, input_path, history_path, config["spreadsheet_url"])
 
     requests: list[dict[str, Any]] = []
     for sheet_name in SHEETS:
         sheet_id = int(config["sheet_ids"][sheet_name])
-        if mode == "latest" and sheet_name == "Snapshot History":
+        if snapshot_history_mode == "latest" and sheet_name == "Snapshot History":
             requests.extend(request_for_latest_history_row(sheet_id, history))
         else:
             requests.extend(request_for_sheet(sheet_name, sheet_id, rows_by_sheet[sheet_name]))
@@ -212,6 +218,7 @@ def build_payload(input_path: Path, history_path: Path, config_path: Path, appen
         "spreadsheet_id": config["spreadsheet_id"],
         "spreadsheet_url": config["spreadsheet_url"],
         "mode": mode,
+        "snapshot_history_mode": snapshot_history_mode,
         "requests": requests,
     }
 
@@ -219,7 +226,7 @@ def build_payload(input_path: Path, history_path: Path, config_path: Path, appen
 def main() -> None:
     parser = argparse.ArgumentParser(description="Export Google Sheets batchUpdate JSON for the Futu portfolio tracker.")
     parser.add_argument("--input", default="work/reconcile-latest.json")
-    parser.add_argument("--history", default="work/portfolio-history.jsonl")
+    parser.add_argument("--snapshot-history", "--history", dest="history", default="work/snapshot-history.jsonl")
     parser.add_argument("--config", default="work/portfolio-google-sheet.json")
     parser.add_argument("--output", default="work/portfolio-google-sheets-batch.json")
     parser.add_argument("--append-history", action="store_true", help="Append the input snapshot to the local history before creating the payload.")

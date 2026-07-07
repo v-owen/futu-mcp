@@ -108,7 +108,7 @@ def write_config(path: Path, spreadsheet: dict[str, Any]) -> None:
         "spreadsheet_url": spreadsheet["spreadsheetUrl"],
         "sheet_ids": {sheet: int(sheet_ids[sheet]) for sheet in SHEETS},
         "created_at": datetime.now().isoformat(timespec="seconds"),
-        "source_of_truth": "work/portfolio-history.jsonl",
+        "source_of_truth": "work/snapshot-history.jsonl",
         "notes": (
             "Native Google Sheet created by scripts/create-portfolio-google-sheet.py. "
             "Local refresh writes directly when GOOGLE_SHEETS_ACCESS_TOKEN or "
