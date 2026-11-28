@@ -71,69 +71,13 @@ def snapshot_history_path() -> Path:
     return path
 
 
-def parse_date(value: Any) -> date | None:
-    if not value or value == "N/A":
-        return None
-    try:
-        return date.fromisoformat(str(value)[:10])
-    except ValueError:
-        return None
-
-
-def collect_cashflow_dates(value: Any, dates: list[date]) -> None:
-    if isinstance(value, list):
-        for item in value:
-            collect_cashflow_dates(item, dates)
-        return
-
-    if not isinstance(value, dict):
-        return
-
-    for key in ("clearing_date", "settlement_date", "create_time"):
-        parsed = parse_date(value.get(key))
-        if parsed:
-            dates.append(parsed)
-            break
-
-    cashflows = value.get("cashflows")
-    if isinstance(cashflows, dict):
-        collect_cashflow_dates(cashflows.get("data", []), dates)
-    elif isinstance(cashflows, list):
-        collect_cashflow_dates(cashflows, dates)
-
-    data = value.get("data")
-    if isinstance(data, list):
-        collect_cashflow_dates(data, dates)
-
-    for key, nested in value.items():
-        if str(key).lower().startswith("cashflow"):
-            collect_cashflow_dates(nested, dates)
-
-
-def cashflow_history_start_date(reconcile_json: Path) -> date | None:
-    if not reconcile_json.exists():
-        return None
-    try:
-        payload = json.loads(reconcile_json.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-
-    dates: list[date] = []
-    collect_cashflow_dates(payload, dates)
-    return min(dates) if dates else None
-
-
-def resolve_start_date(argv: list[str], reconcile_json: Path) -> tuple[str, str]:
+def resolve_start_date(argv: list[str]) -> tuple[str, str]:
     if argv:
         return argv[0], "cli"
 
     portfolio_start = env("FUTU_PORTFOLIO_START_DATE")
     if portfolio_start:
         return portfolio_start, "FUTU_PORTFOLIO_START_DATE"
-
-    cashflow_start = cashflow_history_start_date(reconcile_json)
-    if cashflow_start:
-        return cashflow_start.isoformat(), "cashflow history"
 
     lookback_days = env("FUTU_PORTFOLIO_LOOKBACK_DAYS")
     if lookback_days:
@@ -145,8 +89,7 @@ def resolve_start_date(argv: list[str], reconcile_json: Path) -> tuple[str, str]
 
     raise SystemExit(
         "No start date available. Set FUTU_PORTFOLIO_START_DATE or "
-        "FUTU_PORTFOLIO_LOOKBACK_DAYS, pass a start date, or run once after "
-        "cashflow history exists."
+        "FUTU_PORTFOLIO_LOOKBACK_DAYS, or pass a start date."
     )
 
 
@@ -217,6 +160,14 @@ def mark_snapshot_history_seeded(config_path: Path, payload_path: Path) -> None:
         return
 
     config["snapshot_history_seeded_at"] = datetime.now().isoformat(timespec="seconds")
+    if payload.get("sheet_schema_version") is not None:
+        config["portfolio_sheet_schema_version"] = payload["sheet_schema_version"]
+    aliases = payload.get("sheet_id_aliases", {})
+    sheet_ids = config.get("sheet_ids", {})
+    if isinstance(aliases, dict) and isinstance(sheet_ids, dict):
+        for new_name, old_name in aliases.items():
+            if new_name not in sheet_ids and old_name in sheet_ids:
+                sheet_ids[new_name] = sheet_ids.pop(old_name)
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     log(f"Marked Snapshot History as seeded in {config_path}")
 
@@ -236,7 +187,7 @@ def main() -> None:
     sheets_export_mode = env("FUTU_PORTFOLIO_SHEETS_EXPORT_MODE", "latest")
     log_file = default_path("FUTU_PORTFOLIO_UPDATE_LOG", "work/update-portfolio-google-sheet.log")
 
-    start_date, start_date_source = resolve_start_date(sys.argv[1:], reconcile_json)
+    start_date, start_date_source = resolve_start_date(sys.argv[1:])
     end_date = sys.argv[2] if len(sys.argv) > 2 else date.today().isoformat()
 
     log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -250,21 +201,9 @@ def main() -> None:
             log(f"Log file: {log_file}")
             log(
                 f"Period: {start_date} to {end_date} ({start_date_source}); "
-                f"mode={sheets_export_mode}; scan_cashflows={env('SCAN_CASHFLOWS', '0')}; "
+                f"mode={sheets_export_mode}; cashflows=disabled; fees=order_fee_query; "
                 f"apply_google_sheets={env('APPLY_GOOGLE_SHEETS', '1')}"
             )
-            if env("SCAN_CASHFLOWS", "0") == "1":
-                log(
-                    "Cashflow throttle: "
-                    f"sleep={env('FUTU_CASHFLOW_SLEEP_SECONDS', '1.7')}s; "
-                    f"pause_every={env('FUTU_CASHFLOW_PAUSE_EVERY', '0')}; "
-                    f"pause={env('FUTU_CASHFLOW_PAUSE_SECONDS', '31')}s"
-                )
-                log(
-                    "Cashflow start: "
-                    f"mode={env('FUTU_CASHFLOW_START_MODE', 'period')}; "
-                    f"buffer_days={env('FUTU_CASHFLOW_START_BUFFER_DAYS', '7')}"
-                )
             log(f"Reconcile JSON: {reconcile_json}")
             log(f"Snapshot History JSONL: {snapshot_history_jsonl}")
             log(f"Sheets config: {sheets_config}")
@@ -283,22 +222,6 @@ def main() -> None:
                 str(reconcile_json),
             ]
 
-            if env("SCAN_CASHFLOWS", "0") == "1":
-                reconcile_args.extend(
-                    [
-                        "--scan-cashflows",
-                        "--cashflow-sleep-seconds",
-                        env("FUTU_CASHFLOW_SLEEP_SECONDS", "1.7"),
-                        "--cashflow-pause-every",
-                        env("FUTU_CASHFLOW_PAUSE_EVERY", "0"),
-                        "--cashflow-pause-seconds",
-                        env("FUTU_CASHFLOW_PAUSE_SECONDS", "31"),
-                        "--cashflow-start-mode",
-                        env("FUTU_CASHFLOW_START_MODE", "period"),
-                        "--cashflow-start-buffer-days",
-                        env("FUTU_CASHFLOW_START_BUFFER_DAYS", "7"),
-                    ]
-                )
             if env("FUTU_RECONCILE_VERBOSE", "1") == "1":
                 reconcile_args.append("--verbose")
 

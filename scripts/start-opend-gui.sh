@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT="~/vscode/futu-mcp"
+ROOT="$HOME/vscode/futu-mcp"
 APP_DIR="${ROOT}/opend/Futu_OpenD_10.8.6808_Mac/Futu_OpenD_10.8.6808_Mac"
 APP="${APP_DIR}/FutuOpenD.app"
 

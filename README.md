@@ -137,11 +137,23 @@ The Google Sheet also includes the external HSBC Wayfoong Statement Gold holding
 configured by `FUTU_PORTFOLIO_HSBC_MACE_QTY` (from .env). The updater fetches
 the latest HSBC paper-gold bank-buy quote per mace and converts the holding to
 USD using the HKD/USD rate implied by the Futu account asset rows. The default
-cost basis is `FUTU_PORTFOLIO_HSBC_MACE_COST_HKD=0.0`, so portfolio P/L
-includes the MACE mark-to-market change. The purchase is also emitted into
-Deals, Orders, and Cashflows using
-`FUTU_PORTFOLIO_HSBC_MACE_PURCHASE_DATE=1970-01-01`. Set
+cost basis is `FUTU_PORTFOLIO_HSBC_MACE_COST_HKD=<cost-hkd>`, so portfolio P/L
+includes the MACE mark-to-market change. The purchase is emitted into Deals
+using `FUTU_PORTFOLIO_HSBC_MACE_PURCHASE_DATE=<yyyy-mm-dd>`. Set
 `FUTU_PORTFOLIO_HSBC_MACE_PRICE_HKD` to force a manual bank-buy price.
+
+The sheet also tracks a manual external IBKR HKD cash balance through
+`FUTU_PORTFOLIO_IBKR_CASH_HKD` (from .env). It appears as IBKR cash on
+the Dashboard and is included in total cash and total assets.
+
+The workbook tracks broker/order fees in the Fees tab using Futu
+`order_fee_query` for filled orders in the reconciliation window. The slow
+cashflow scan is disabled in the Google Sheet workflow.
+
+By default the updater includes all active REAL Futu securities and crypto
+accounts discovered from OpenD, including crypto cash accounts such as BTC. Set
+`FUTU_ACCOUNT_IDS` to a comma-separated list to restrict the reconciliation, or
+set `FUTU_PORTFOLIO_ALL_ACCOUNTS=0` to fall back to `FUTU_ACCOUNT_ID` only.
 
 `scripts/update-portfolio-google-sheet.sh` remains as a compatibility launcher
 for existing scheduled jobs and older notes.
@@ -204,10 +216,3 @@ FUTU_PORTFOLIO_LOOKBACK_DAYS=30 \
 
 A simple daily `launchd` job can call that wrapper. Keep OAuth secrets in
 `.env`, not in the plist.
-
-To include detailed cashflow rows, run the same workflow with the slow Futu
-cashflow scan enabled:
-
-```sh
-SCAN_CASHFLOWS=1 ~/vscode/futu-mcp/scripts/update-portfolio-google-sheet.py
-```

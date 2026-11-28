@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT="~/vscode/futu-mcp"
+ROOT="$HOME/vscode/futu-mcp"
 export FUTU_HOST="${FUTU_HOST:-127.0.0.1}"
 export FUTU_PORT="${FUTU_PORT:-11111}"
 export FUTU_ENABLE_TRADING="${FUTU_ENABLE_TRADING:-0}"

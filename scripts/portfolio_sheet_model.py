@@ -18,18 +18,18 @@ from typing import Any
 
 SHEETS = [
     "Dashboard",
-    "Snapshot History",
     "Positions",
     "Deals",
-    "Orders",
-    "Cashflows",
-    "Checks",
+    "Fees",
     "Sources",
+    "Snapshot History",
 ]
 
+SHEET_SCHEMA_VERSION = 8
 DEFAULT_HSBC_MACE_QUOTE_URL = "https://www.hkgoldrate.com/en/rateinfo.php?b=1&c=7&s=1"
 DEFAULT_HSBC_MACE_COST_HKD = 0.0
-DEFAULT_HSBC_MACE_PURCHASE_DATE = "1970-01-01"
+DEFAULT_HSBC_MACE_PURCHASE_DATE = ""
+DEFAULT_IBKR_CASH_HKD = 0.0
 DEFAULT_HKD_PER_USD = 7.8
 
 
@@ -50,6 +50,10 @@ def pct(value: Any = None, formula: str | None = None) -> SheetCell:
 
 def number(value: Any = None, formula: str | None = None) -> SheetCell:
     return SheetCell(value=value, formula=formula, number_format="number")
+
+
+def decimal(value: Any = None, formula: str | None = None) -> SheetCell:
+    return SheetCell(value=value, formula=formula, number_format="decimal")
 
 
 def qty(value: Any = None, formula: str | None = None) -> SheetCell:
@@ -158,6 +162,67 @@ def inferred_hkd_per_usd(account_hkd: dict[str, Any], account_usd: dict[str, Any
     return env_float("FUTU_PORTFOLIO_HKD_PER_USD", DEFAULT_HKD_PER_USD)
 
 
+def futu_today_pl(raw: dict[str, Any], positions: list[dict[str, Any]]) -> tuple[float, str]:
+    direct = raw.get("futu_today_pl_usd")
+    if isinstance(direct, dict) and direct.get("ok") is not False:
+        return safe_float(direct.get("value")), str(direct.get("source") or "Futu")
+    if direct not in (None, "", "N/A"):
+        return safe_float(direct), "Futu"
+    return sum(safe_float(position.get("today_pl_val")) for position in positions), "Futu position rows"
+
+
+def broker_name(row: dict[str, Any]) -> str:
+    broker = str(row.get("broker") or "").strip()
+    if broker:
+        return broker
+    if row.get("external"):
+        return "External"
+    return "Futu"
+
+
+def broker_sort_key(name: Any) -> tuple[int, str]:
+    text = str(name or "")
+    order = {"Futu": 0, "IBKR": 1, "HSBC": 2, "External": 3}
+    return order.get(text, 10), text
+
+
+def position_cost_basis(row: dict[str, Any]) -> float:
+    qty_value = safe_float(row.get("qty"))
+    average_cost = safe_float(row.get("average_cost") or row.get("cost_price"))
+    return safe_float(row.get("cost_basis"), qty_value * average_cost)
+
+
+def position_open_pl(row: dict[str, Any]) -> float:
+    return safe_float(row.get("unrealized_pl") or row.get("pl_val"))
+
+
+def all_security_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    return [*snapshot.get("positions", []), *snapshot.get("external_assets", [])]
+
+
+def all_order_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    current_order_ids = {order.get("order_id") for order in snapshot.get("orders", [])}
+    history_orders = [row for row in snapshot.get("history_orders", []) if row.get("order_id") not in current_order_ids]
+    return [*snapshot.get("orders", []), *history_orders]
+
+
+def position_daily_pl(row: dict[str, Any]) -> float | None:
+    if row.get("today_pl_val") in (None, "", "N/A"):
+        return None
+    return safe_float(row.get("today_pl_val"))
+
+
+def previous_price_from_daily_pl(row: dict[str, Any]) -> float | None:
+    qty_value = safe_float(row.get("qty"))
+    today_price = safe_float(row.get("nominal_price"))
+    daily_pl = position_daily_pl(row)
+    if not qty_value or daily_pl is None:
+        return None
+    if str(row.get("position_side", "")).upper() == "SHORT":
+        return today_price + (daily_pl / qty_value)
+    return today_price - (daily_pl / qty_value)
+
+
 def section_rows(section: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(section, dict):
         return []
@@ -225,14 +290,16 @@ def normalize(raw: dict[str, Any]) -> dict[str, Any]:
     history_orders = section_rows(raw.get("history_orders", {}))
     deals = section_rows(raw.get("history_deals", {}))
     cashflows = section_rows(raw.get("cashflows", {}))
+    fees = section_rows(raw.get("order_fees", {}))
 
     cost_basis = sum(
         safe_float(position.get("qty")) * safe_float(position.get("average_cost") or position.get("cost_price"))
         for position in positions
     )
+    position_market_value = sum(safe_float(position.get("market_val")) for position in positions)
     unrealized_pl = sum(safe_float(position.get("unrealized_pl") or position.get("pl_val")) for position in positions)
     realized_pl = sum(safe_float(position.get("realized_pl")) for position in positions)
-    today_pl = sum(safe_float(position.get("today_pl_val")) for position in positions)
+    today_pl, today_pl_source = futu_today_pl(raw, positions)
     pending_order_amount = sum(
         safe_float(order.get("amount"))
         for order in orders
@@ -251,30 +318,62 @@ def normalize(raw: dict[str, Any]) -> dict[str, Any]:
         "total_assets_usd": safe_float(account_usd.get("total_assets")),
         "total_assets_hkd": safe_float(account_hkd.get("total_assets")),
         "cash_usd": safe_float(account_usd.get("cash")),
-        "market_value_usd": safe_float(account_usd.get("market_val")),
+        "futu_cash_usd": safe_float(account_usd.get("cash")),
+        "market_value_usd": max(safe_float(account_usd.get("market_val")), position_market_value),
         "frozen_cash_usd": safe_float(account_usd.get("frozen_cash")),
         "available_withdrawal_usd": safe_float(account_usd.get("avl_withdrawal_cash")),
         "cost_basis_usd": cost_basis,
         "unrealized_pl_usd": unrealized_pl,
         "realized_pl_usd": realized_pl,
         "today_pl_usd": today_pl,
+        "today_pl_source": today_pl_source,
         "pending_order_usd": pending_order_amount,
         "hkd_per_usd": hkd_per_usd,
         "external_market_value_usd": 0.0,
         "external_market_value_hkd": 0.0,
+        "external_cash_usd": 0.0,
+        "external_cash_hkd": 0.0,
+        "external_cash": [],
         "external_assets": [],
         "external_deals": [],
-        "external_orders": [],
         "external_cashflows": [],
         "positions": positions,
         "orders": orders,
         "history_orders": history_orders,
         "deals": deals,
+        "fees": fees,
         "cashflows": cashflows,
         "raw_cashflow_status": raw.get("cashflows", {}),
+        "raw_fee_status": raw.get("order_fees", {}),
     }
     add_hsbc_mace_holding(snapshot)
+    add_ibkr_cash(snapshot)
     return snapshot
+
+
+def add_ibkr_cash(snapshot: dict[str, Any]) -> None:
+    cash_hkd = env_float("FUTU_PORTFOLIO_IBKR_CASH_HKD", DEFAULT_IBKR_CASH_HKD)
+    if cash_hkd <= 0:
+        return
+
+    hkd_per_usd = safe_float(snapshot.get("hkd_per_usd"), DEFAULT_HKD_PER_USD)
+    cash_usd = cash_hkd / hkd_per_usd if hkd_per_usd else 0.0
+    row = {
+        "broker": "IBKR",
+        "asset": "Cash",
+        "currency": "HKD",
+        "amount_hkd": cash_hkd,
+        "amount_usd": cash_usd,
+        "source": "Manual external IBKR cash balance",
+        "source_env": "FUTU_PORTFOLIO_IBKR_CASH_HKD",
+        "external": True,
+    }
+    snapshot["external_cash"] = [*snapshot.get("external_cash", []), row]
+    snapshot["external_cash_usd"] = safe_float(snapshot.get("external_cash_usd")) + cash_usd
+    snapshot["external_cash_hkd"] = safe_float(snapshot.get("external_cash_hkd")) + cash_hkd
+    snapshot["cash_usd"] = safe_float(snapshot.get("cash_usd")) + cash_usd
+    snapshot["total_assets_usd"] = safe_float(snapshot.get("total_assets_usd")) + cash_usd
+    snapshot["total_assets_hkd"] = safe_float(snapshot.get("total_assets_hkd")) + cash_hkd
 
 
 def add_hsbc_mace_holding(snapshot: dict[str, Any]) -> None:
@@ -311,6 +410,7 @@ def add_hsbc_mace_holding(snapshot: dict[str, Any]) -> None:
         "unrealized_pl_hkd": unrealized_pl_hkd,
         "pl_ratio": ((price_hkd / cost_hkd_per_mace) - 1) * 100 if cost_hkd_per_mace else 0.0,
         "currency": "USD",
+        "broker": "HSBC",
         "source": quote.get("source", ""),
         "source_url": quote.get("source_url", ""),
         "quote_updated_at": quote.get("updated_at", ""),
@@ -342,24 +442,8 @@ def add_hsbc_mace_holding(snapshot: dict[str, Any]) -> None:
             "gross_amount": -cost_basis_hkd,
             "order_id": order_id,
             "status": "FILLED_ALL",
+            "broker": "HSBC",
             "source": "HSBC Wayfoong Statement Gold",
-        },
-    ]
-    snapshot["external_orders"] = [
-        *snapshot.get("external_orders", []),
-        {
-            "create_time": purchase_time,
-            "code": asset["code"],
-            "stock_name": asset["stock_name"],
-            "trd_side": "BUY",
-            "order_status": "FILLED_ALL",
-            "amount": cost_basis_hkd,
-            "currency": "HKD",
-            "price": cost_hkd_per_mace,
-            "dealt_qty": quantity,
-            "dealt_avg_price": cost_hkd_per_mace,
-            "order_id": order_id,
-            "last_err_msg": "External HSBC purchase",
         },
     ]
     snapshot["external_cashflows"] = [
@@ -370,6 +454,7 @@ def add_hsbc_mace_holding(snapshot: dict[str, Any]) -> None:
             "asset": asset["stock_name"],
             "amount": -cost_basis_hkd,
             "currency": "HKD",
+            "broker": "HSBC",
             "source": "HSBC Wayfoong Statement Gold",
             "notes": f"Bought {quantity:g} mace at HKD {cost_hkd_per_mace:,.2f}",
         },
@@ -396,9 +481,12 @@ def append_snapshot(history_path: Path, snapshot: dict[str, Any]) -> list[dict[s
             "unrealized_pl_usd",
             "realized_pl_usd",
             "today_pl_usd",
+            "today_pl_source",
             "pending_order_usd",
             "external_market_value_usd",
             "external_market_value_hkd",
+            "external_cash_usd",
+            "external_cash_hkd",
             "hkd_per_usd",
         ]
     }
@@ -407,34 +495,169 @@ def append_snapshot(history_path: Path, snapshot: dict[str, Any]) -> list[dict[s
     return history
 
 
-def dashboard_rows(history: list[dict[str, Any]]) -> list[list[Any]]:
+def broker_dashboard_rows(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    total_assets = safe_float(snapshot.get("total_assets_usd"))
+    fees_by_broker = fee_totals_by_broker(snapshot)
+    brokers: dict[str, dict[str, Any]] = {}
+    for row in all_security_rows(snapshot):
+        broker = broker_name(row)
+        item = brokers.setdefault(
+            broker,
+            {
+                "broker": broker,
+                "market_value": 0.0,
+                "cash": 0.0,
+                "cost_basis": 0.0,
+                "open_pl": 0.0,
+                "daily_pl": None,
+                "fees": 0.0,
+                "note": "",
+            },
+        )
+        item["market_value"] += safe_float(row.get("market_val"))
+        item["cost_basis"] += position_cost_basis(row)
+        item["open_pl"] += position_open_pl(row)
+        daily_pl = position_daily_pl(row)
+        if daily_pl is not None:
+            item["daily_pl"] = safe_float(item.get("daily_pl")) + daily_pl
+        if row.get("external") and item["daily_pl"] is None:
+            item["note"] = "Daily P/L not tracked by external quote"
+
+    futu = brokers.setdefault(
+        "Futu",
+        {
+            "broker": "Futu",
+            "market_value": 0.0,
+            "cash": 0.0,
+            "cost_basis": 0.0,
+            "open_pl": 0.0,
+            "daily_pl": 0.0,
+            "fees": 0.0,
+            "note": "Cash held at Futu",
+        },
+    )
+    futu["cash"] = safe_float(snapshot.get("futu_cash_usd"), safe_float(snapshot.get("cash_usd")) - safe_float(snapshot.get("external_cash_usd")))
+
+    for cash in snapshot.get("external_cash", []):
+        broker = broker_name(cash)
+        item = brokers.setdefault(
+            broker,
+            {
+                "broker": broker,
+                "market_value": 0.0,
+                "cash": 0.0,
+                "cost_basis": 0.0,
+                "open_pl": 0.0,
+                "daily_pl": None,
+                "fees": 0.0,
+                "note": "",
+            },
+        )
+        item["cash"] += safe_float(cash.get("amount_usd"))
+        item["note"] = f"External cash balance in {cash.get('currency', '')}".strip()
+
+    for broker, fee_total in fees_by_broker.items():
+        item = brokers.setdefault(
+            broker,
+            {
+                "broker": broker,
+                "market_value": 0.0,
+                "cash": 0.0,
+                "cost_basis": 0.0,
+                "open_pl": 0.0,
+                "daily_pl": None,
+                "fees": 0.0,
+                "note": "",
+            },
+        )
+        item["fees"] = fee_total
+
+    rows = sorted(
+        brokers.values(),
+        key=lambda item: (broker_sort_key(item.get("broker")), -(safe_float(item.get("market_value")) + safe_float(item.get("cash")))),
+    )
+    for row in rows:
+        row["asset_pct"] = (safe_float(row.get("market_value")) + safe_float(row.get("cash"))) / total_assets if total_assets else 0.0
+    return rows
+
+
+def pnl_check_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
+    rows: list[list[Any]] = [
+        [],
+        ["P/L check"],
+        ["Broker", "Code", "Qty", "Buy price", "Yesterday price", "Today price", "Price CCY", "P/L since open", "P/L daily", "Check"],
+    ]
+    securities = sorted(
+        all_security_rows(snapshot),
+        key=lambda row: (broker_sort_key(broker_name(row)), -safe_float(row.get("market_val")), str(row.get("code", ""))),
+    )
+    for row in securities:
+        broker = broker_name(row)
+        qty_value = safe_float(row.get("qty"))
+        buy_price = safe_float(row.get("average_cost") or row.get("cost_price"))
+        yesterday_price = previous_price_from_daily_pl(row)
+        today_price = safe_float(row.get("nominal_price"))
+        daily_pl = position_daily_pl(row)
+        if daily_pl is None:
+            note = "No Futu daily P/L; open P/L uses latest mark"
+        elif str(row.get("position_side", "")).upper() == "SHORT":
+            note = "Daily P/L from Futu; yesterday = today + daily/qty"
+        else:
+            note = "Daily P/L from Futu; yesterday = today - daily/qty"
+        rows.append(
+            [
+                broker,
+                row.get("code", ""),
+                qty(qty_value),
+                decimal(buy_price),
+                decimal(yesterday_price) if yesterday_price is not None else "",
+                decimal(today_price),
+                row.get("price_currency") or row.get("currency", ""),
+                money(position_open_pl(row)),
+                money(daily_pl) if daily_pl is not None else "",
+                note,
+            ]
+        )
+    return rows
+
+
+def dashboard_rows(snapshot: dict[str, Any], history: list[dict[str, Any]]) -> list[list[Any]]:
     history_len = len(history)
     last = history_len + 1
     current = history[-1]
-    previous = history[-2] if history_len > 1 else {}
     as_of = parse_dt(current.get("generated_at")) or current.get("generated_at")
-    total_assets_change = safe_float(current.get("total_assets_usd")) - safe_float(previous.get("total_assets_usd"))
-    unrealized_pl_change = safe_float(current.get("unrealized_pl_usd")) - safe_float(previous.get("unrealized_pl_usd"))
-    total_assets = safe_float(current.get("total_assets_usd"))
-    cash_pct = safe_float(current.get("cash_usd")) / total_assets if total_assets else 0
-    securities_pct = safe_float(current.get("market_value_usd")) / total_assets if total_assets else 0
-
-    return [
-        ["Metric", "Value"],
-        ["As of", datetime_cell(as_of, f"='Snapshot History'!A{last}")],
-        ["Total assets", money(current.get("total_assets_usd"), f"='Snapshot History'!B{last}")],
-        ["Cash", money(current.get("cash_usd"), f"='Snapshot History'!C{last}")],
-        ["Invested value", money(current.get("market_value_usd"), f"='Snapshot History'!D{last}")],
-        ["HSBC MACE", money(current.get("external_market_value_usd"), f"='Snapshot History'!E{last}")],
-        ["Open P/L", money(current.get("unrealized_pl_usd"), f"='Snapshot History'!G{last}")],
-        ["Today P/L", money(current.get("today_pl_usd"), f"='Snapshot History'!H{last}")],
-        ["Cash %", pct(cash_pct, f"='Snapshot History'!J{last}")],
-        ["Invested %", pct(securities_pct, f"='Snapshot History'!K{last}")],
-        ["Pending orders", money(current.get("pending_order_usd"), f"='Snapshot History'!I{last}")],
-        ["Delta assets", money(total_assets_change, f"='Snapshot History'!L{last}")],
-        ["Delta open P/L", money(unrealized_pl_change, f"='Snapshot History'!M{last}")],
-        ["Snapshot count", number(history_len, f"=COUNTA('Snapshot History'!A2:A{last})")],
+    total_fees = sum(fee_totals_by_broker(snapshot).values())
+    rows: list[list[Any]] = [
+        ["Broker", "Securities invested", "Available cash", "% assets", "P/L since open", "P/L daily", "Total fees", "Notes"],
+        [
+            "Total",
+            money(current.get("market_value_usd"), f"='Snapshot History'!D{last}"),
+            money(current.get("cash_usd"), f"='Snapshot History'!C{last}"),
+            pct(1),
+            money(current.get("unrealized_pl_usd"), f"='Snapshot History'!F{last}"),
+            money(current.get("today_pl_usd"), f"='Snapshot History'!G{last}"),
+            money(total_fees),
+            f"As of {as_of}",
+        ],
     ]
+
+    for broker in broker_dashboard_rows(snapshot):
+        daily_pl = broker.get("daily_pl")
+        rows.append(
+            [
+                broker["broker"],
+                money(broker["market_value"]),
+                money(broker["cash"]),
+                pct(broker["asset_pct"]),
+                money(broker["open_pl"]),
+                money(daily_pl) if daily_pl is not None else "",
+                money(broker["fees"]),
+                broker.get("note", ""),
+            ]
+        )
+
+    rows.extend(pnl_check_rows(snapshot))
+    return rows
 
 
 def history_rows(history: list[dict[str, Any]]) -> list[list[Any]]:
@@ -442,42 +665,33 @@ def history_rows(history: list[dict[str, Any]]) -> list[list[Any]]:
         "Snapshot Time",
         "Total Assets USD",
         "Cash USD",
-        "Market Value USD",
-        "HSBC MACE USD",
+        "Securities Value USD",
         "Cost Basis USD",
-        "Unrealized P/L USD",
-        "Today P/L USD",
-        "Pending Order USD",
+        "Open P/L USD",
+        "Today P/L USD (Futu)",
+        "Pending Order Value USD",
         "Cash %",
         "Invested %",
-        "Delta Total Assets USD",
-        "Delta Unrealized P/L USD",
         "Notes",
     ]
     out = [header]
     for idx, item in enumerate(history, start=2):
-        prev = history[idx - 3] if idx > 2 else {}
         dt = parse_dt(item.get("generated_at"))
         total_assets = safe_float(item.get("total_assets_usd"))
         cash_pct = safe_float(item.get("cash_usd")) / total_assets if total_assets else 0
         securities_pct = safe_float(item.get("market_value_usd")) / total_assets if total_assets else 0
-        total_assets_change = safe_float(item.get("total_assets_usd")) - safe_float(prev.get("total_assets_usd"))
-        unrealized_pl_change = safe_float(item.get("unrealized_pl_usd")) - safe_float(prev.get("unrealized_pl_usd"))
         out.append(
             [
                 datetime_cell(dt or item.get("generated_at")),
                 money(item.get("total_assets_usd")),
                 money(item.get("cash_usd")),
                 money(item.get("market_value_usd")),
-                money(safe_float(item.get("external_market_value_usd"))),
                 money(item.get("cost_basis_usd")),
                 money(item.get("unrealized_pl_usd")),
                 money(item.get("today_pl_usd")),
                 money(item.get("pending_order_usd")),
                 pct(cash_pct, f"=IF(B{idx}=0,0,C{idx}/B{idx})"),
                 pct(securities_pct, f"=IF(B{idx}=0,0,D{idx}/B{idx})"),
-                money(total_assets_change, "=0" if idx == 2 else f"=B{idx}-B{idx - 1}"),
-                money(unrealized_pl_change, "=0" if idx == 2 else f"=G{idx}-G{idx - 1}"),
                 "Latest" if idx == len(history) + 1 else "",
             ]
         )
@@ -485,30 +699,41 @@ def history_rows(history: list[dict[str, Any]]) -> list[list[Any]]:
 
 
 def positions_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
-    out = [["Asset", "Qty", "Price", "CCY", "Value USD", "Allocation", "P/L USD", "Source"]]
+    out = [["Broker", "Code", "Name", "Qty", "Avg Cost", "Last/Bank Price", "Price CCY", "Value USD", "Cost Basis USD", "Open P/L USD", "P/L %", "Allocation"]]
     total_assets = snapshot["total_assets_usd"]
-    for row in [*snapshot["positions"], *snapshot.get("external_assets", [])]:
+    rows = sorted(
+        all_security_rows(snapshot),
+        key=lambda item: (broker_sort_key(broker_name(item)), -safe_float(item.get("market_val")), str(item.get("code", ""))),
+    )
+    for row in rows:
         qty_value = safe_float(row.get("qty"))
         market_val = safe_float(row.get("market_val"))
+        average_cost = safe_float(row.get("average_cost") or row.get("cost_price"))
+        cost_basis = position_cost_basis(row)
+        open_pl = position_open_pl(row)
         code = row.get("code", "")
         name = row.get("stock_name", "")
         out.append(
             [
-                f"{code} {name}".strip(),
+                broker_name(row),
+                code,
+                name,
                 qty(qty_value),
-                money(safe_float(row.get("nominal_price"))),
+                decimal(average_cost),
+                decimal(safe_float(row.get("nominal_price"))),
                 row.get("price_currency") or row.get("currency", ""),
                 money(market_val),
+                money(cost_basis),
+                money(open_pl),
+                pct((open_pl / cost_basis) if cost_basis else 0),
                 pct((market_val / total_assets) if total_assets else 0),
-                money(safe_float(row.get("unrealized_pl") or row.get("pl_val"))),
-                row.get("source", "Futu"),
             ]
         )
     return out
 
 
 def deals_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
-    out = [["Create Time", "Code", "Name", "Side", "Qty", "Price", "Gross Amount", "Currency", "Order ID", "Status"]]
+    out = [["Date/Time", "Broker", "Code", "Name", "Side", "Qty", "Price", "Trade CCY", "Gross Amount", "Order ID", "Status"]]
     for row in [*snapshot["deals"], *snapshot.get("external_deals", [])]:
         dt = parse_dt(row.get("create_time"))
         qty_value = safe_float(row.get("qty"))
@@ -518,13 +743,14 @@ def deals_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
         out.append(
             [
                 datetime_cell(dt or row.get("create_time")),
+                broker_name(row),
                 row.get("code", ""),
                 row.get("stock_name", ""),
                 side,
                 qty(qty_value),
-                money(price),
-                money(gross),
+                decimal(price),
                 row.get("currency", "USD"),
+                decimal(gross),
                 row.get("order_id", ""),
                 row.get("status", ""),
             ]
@@ -532,95 +758,86 @@ def deals_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
     return out
 
 
-def orders_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
-    out = [["Create Time", "Code", "Name", "Side", "Status", "Amount", "Currency", "Price", "Dealt Qty", "Avg Price", "Order ID", "Message"]]
-    current_order_ids = {order.get("order_id") for order in snapshot["orders"]}
-    all_orders = snapshot["orders"] + [row for row in snapshot["history_orders"] if row.get("order_id") not in current_order_ids]
-    all_orders += snapshot.get("external_orders", [])
-    for row in all_orders:
-        dt = parse_dt(row.get("create_time"))
+def fee_details_text(value: Any) -> str:
+    if isinstance(value, list):
+        parts = []
+        for item in value:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                parts.append(f"{item[0]}: {item[1]}")
+            elif isinstance(item, dict):
+                title = item.get("title") or item.get("name") or item.get("type") or "Fee"
+                amount = item.get("value") or item.get("amount") or ""
+                parts.append(f"{title}: {amount}")
+            else:
+                parts.append(str(item))
+        return "; ".join(parts)
+    if value in (None, "", "N/A"):
+        return ""
+    return str(value)
+
+
+def fee_amount_usd(snapshot: dict[str, Any], fee: dict[str, Any], order: dict[str, Any]) -> float:
+    amount = safe_float(fee.get("fee_amount"))
+    currency = str(order.get("currency") or "USD").upper()
+    if currency == "HKD":
+        hkd_per_usd = safe_float(snapshot.get("hkd_per_usd"), DEFAULT_HKD_PER_USD)
+        return amount / hkd_per_usd if hkd_per_usd else 0.0
+    return amount
+
+
+def fee_totals_by_broker(snapshot: dict[str, Any]) -> dict[str, float]:
+    orders_by_id = {str(row.get("order_id")): row for row in all_order_rows(snapshot) if row.get("order_id")}
+    totals: dict[str, float] = {}
+    for fee in snapshot.get("fees", []):
+        order = orders_by_id.get(str(fee.get("order_id") or ""), {})
+        broker = broker_name(order)
+        totals[broker] = totals.get(broker, 0.0) + fee_amount_usd(snapshot, fee, order)
+    return totals
+
+
+def fees_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
+    out = [["Date/Time", "Broker", "Order ID", "Code", "Name", "Side", "Status", "Trade Value", "Trade CCY", "Fee Amount", "Fee CCY", "Fee Details"]]
+    orders_by_id = {str(row.get("order_id")): row for row in all_order_rows(snapshot) if row.get("order_id")}
+    deal_times_by_order: dict[str, Any] = {}
+    for deal in snapshot.get("deals", []):
+        order_id = str(deal.get("order_id") or "")
+        if order_id and order_id not in deal_times_by_order:
+            deal_times_by_order[order_id] = deal.get("create_time")
+
+    for row in snapshot.get("fees", []):
+        order_id = str(row.get("order_id") or "").strip()
+        order = orders_by_id.get(order_id, {})
+        trade_value = safe_float(order.get("amount"), safe_float(order.get("dealt_qty")) * safe_float(order.get("dealt_avg_price") or order.get("price")))
+        fee_amount = safe_float(row.get("fee_amount"))
+        dt = parse_dt(order.get("updated_time") or order.get("create_time") or deal_times_by_order.get(order_id))
         out.append(
             [
-                datetime_cell(dt or row.get("create_time")),
-                row.get("code", ""),
-                row.get("stock_name", ""),
-                row.get("trd_side", ""),
-                row.get("order_status", ""),
-                money(safe_float(row.get("amount"))),
-                row.get("currency", "USD"),
-                money(safe_float(row.get("price"))),
-                qty(safe_float(row.get("dealt_qty"))),
-                money(safe_float(row.get("dealt_avg_price"))),
-                row.get("order_id", ""),
-                str(row.get("last_err_msg", "")).replace("\n", " "),
+                datetime_cell(dt or order.get("updated_time") or order.get("create_time") or deal_times_by_order.get(order_id, "")),
+                broker_name(order),
+                order_id,
+                order.get("code", ""),
+                order.get("stock_name", ""),
+                order.get("trd_side", ""),
+                order.get("order_status", ""),
+                decimal(trade_value),
+                order.get("currency", ""),
+                decimal(fee_amount),
+                order.get("currency", ""),
+                fee_details_text(row.get("fee_details")),
             ]
         )
+
+    if len(out) == 1:
+        status = snapshot.get("raw_fee_status", {})
+        note = status.get("note", "No order fee rows were returned for this reconciliation period.") if isinstance(status, dict) else ""
+        out.append(["", "Futu", "", "", "", "", "", decimal(0), "", decimal(0), "", note])
+
     return out
-
-
-def cashflow_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
-    cashflows = snapshot["cashflows"]
-    external_cashflows = snapshot.get("external_cashflows", [])
-    if not cashflows and not external_cashflows:
-        status = snapshot.get("raw_cashflow_status", {})
-        note = status.get("note", "No cashflows were included in this reconciliation run.") if isinstance(status, dict) else ""
-        return [
-            ["Cashflow scan not included"],
-            [note],
-            [],
-            ["Run with SCAN_CASHFLOWS=1 scripts/update-portfolio-google-sheet.py to include Futu cashflow rows."],
-        ]
-
-    entries: list[list[Any]] = []
-    for row in cashflows:
-        flow_date = parse_date(row.get("clearing_date") or row.get("settlement_date") or row.get("create_time"))
-        amount = safe_float(row.get("cashflow_amount") or row.get("cash_flow_amount") or row.get("amount") or row.get("net_amount"))
-        entries.append(
-            [
-                date_cell(flow_date or row.get("clearing_date") or row.get("settlement_date") or row.get("create_time", "")),
-                row.get("cashflow_type") or row.get("cash_flow_type") or row.get("type") or row.get("cashflow_direction") or row.get("direction") or "",
-                row.get("stock_name") or row.get("code") or "",
-                money(amount),
-                row.get("currency", ""),
-                "Futu",
-                row.get("cashflow_remark") or row.get("remark") or row.get("notes") or "",
-            ]
-        )
-    for row in external_cashflows:
-        entries.append(
-            [
-                date_cell(parse_date(row.get("date")) or row.get("date", "")),
-                row.get("type", ""),
-                row.get("asset", ""),
-                money(safe_float(row.get("amount"))),
-                row.get("currency", ""),
-                row.get("source", ""),
-                row.get("notes", ""),
-            ]
-        )
-    entries.sort(key=lambda row: str(row[0].value if isinstance(row[0], SheetCell) else row[0]))
-    return [["Date", "Type", "Asset", "Amount", "Currency", "Source", "Notes"]] + entries
-
-
-def checks_rows(snapshot: dict[str, Any]) -> list[list[Any]]:
-    total = snapshot["total_assets_usd"]
-    cash = snapshot["cash_usd"]
-    market = snapshot["market_value_usd"]
-    position_market = sum(safe_float(row.get("market_val")) for row in snapshot["positions"])
-    position_market += sum(safe_float(row.get("market_val")) for row in snapshot.get("external_assets", []))
-    diff_components = total - cash - market
-    diff_positions = market - position_market
-    return [
-        ["Check", "Actual", "Expected", "Tolerance", "Status", "Notes"],
-        ["Snapshot present", number(1 if snapshot["generated_at"] else 0), number(1), number(0), "OK" if snapshot["generated_at"] else "CHECK", "Generated timestamp exists"],
-        ["Assets = cash + market value", number(diff_components), number(0), number(0.05), "OK" if abs(diff_components) <= 0.05 else "CHECK", "Uses USD account row"],
-        ["Positions tie to market value", number(diff_positions), number(0), number(0.05), "OK" if abs(diff_positions) <= 0.05 else "CHECK", "Sum of position market values"],
-        ["Read-only source", number(1), number(1), number(0), "OK", "Generated from reconciliation query; no trading tools used"],
-    ]
 
 
 def sources_rows(input_path: Path, history_path: Path, spreadsheet_url: str, snapshot: dict[str, Any]) -> list[list[Any]]:
     mace = first_row({"data": snapshot.get("external_assets", [])})
+    ibkr_cash = first_row({"data": [row for row in snapshot.get("external_cash", []) if broker_name(row) == "IBKR"]})
     return [
         ["Item", "Value"],
         ["Input reconciliation JSON", str(input_path)],
@@ -635,6 +852,12 @@ def sources_rows(input_path: Path, history_path: Path, spreadsheet_url: str, sna
         ["HSBC MACE bank-buy HKD", mace.get("nominal_price", "")],
         ["HSBC MACE quote time", mace.get("quote_updated_at", "")],
         ["HSBC MACE source", mace.get("source_url", "")],
+        ["IBKR cash HKD", ibkr_cash.get("amount_hkd", "")],
+        ["IBKR cash USD", ibkr_cash.get("amount_usd", "")],
+        ["IBKR cash source", ibkr_cash.get("source_env", "")],
+        ["Today P/L source", snapshot.get("today_pl_source", "")],
+        ["Fees source", snapshot.get("raw_fee_status", {}).get("source", "Futu order_fee_query") if isinstance(snapshot.get("raw_fee_status"), dict) else ""],
+        ["Cashflows", "Disabled for Google Sheet workflow; use Fees tab from Futu order_fee_query."],
         ["Automation command", "scripts/update-portfolio-google-sheet.py"],
         ["Safety", "Read-only workflow. Trading tools are not enabled or called."],
     ]
@@ -642,12 +865,10 @@ def sources_rows(input_path: Path, history_path: Path, spreadsheet_url: str, sna
 
 def sheet_rows(snapshot: dict[str, Any], history: list[dict[str, Any]], input_path: Path, history_path: Path, spreadsheet_url: str) -> dict[str, list[list[Any]]]:
     return {
-        "Dashboard": dashboard_rows(history),
+        "Dashboard": dashboard_rows(snapshot, history),
         "Snapshot History": history_rows(history),
         "Positions": positions_rows(snapshot),
         "Deals": deals_rows(snapshot),
-        "Orders": orders_rows(snapshot),
-        "Cashflows": cashflow_rows(snapshot),
-        "Checks": checks_rows(snapshot),
+        "Fees": fees_rows(snapshot),
         "Sources": sources_rows(input_path, history_path, spreadsheet_url, snapshot),
     }

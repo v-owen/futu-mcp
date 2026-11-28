@@ -14,7 +14,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
-from portfolio_sheet_model import SHEETS, SheetCell, append_snapshot, google_date_serial, history_rows, load_history, load_json, normalize, sheet_rows
+from portfolio_sheet_model import SHEET_SCHEMA_VERSION, SHEETS, SheetCell, append_snapshot, google_date_serial, history_rows, load_history, load_json, normalize, sheet_rows
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +50,8 @@ def cell_to_google(cell: Any) -> dict[str, Any]:
         data["userEnteredFormat"] = {"numberFormat": {"type": "PERCENT", "pattern": "0.0%"}}
     elif cell.number_format == "number":
         data["userEnteredFormat"] = {"numberFormat": {"type": "NUMBER", "pattern": "#,##0"}}
+    elif cell.number_format == "decimal":
+        data["userEnteredFormat"] = {"numberFormat": {"type": "NUMBER", "pattern": "#,##0.00;[Red](#,##0.00);-"}}
     elif cell.number_format == "quantity":
         data["userEnteredFormat"] = {"numberFormat": {"type": "NUMBER", "pattern": "#,##0.0000"}}
     elif cell.number_format == "date":
@@ -138,6 +140,39 @@ def request_for_sheet(sheet_name: str, sheet_id: int, rows: list[list[Any]]) -> 
     return requests
 
 
+def sheet_id_and_alias(config: dict[str, Any], sheet_name: str) -> tuple[int, str | None]:
+    sheet_ids = config["sheet_ids"]
+    if sheet_name in sheet_ids:
+        return int(sheet_ids[sheet_name]), None
+    if sheet_name == "Fees" and "Cashflows" in sheet_ids:
+        return int(sheet_ids["Cashflows"]), "Cashflows"
+    raise KeyError(sheet_name)
+
+
+def rename_sheet_request(sheet_id: int, title: str) -> dict[str, Any]:
+    return {
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": sheet_id,
+                "title": title,
+            },
+            "fields": "title",
+        }
+    }
+
+
+def reorder_sheet_request(sheet_id: int, index: int) -> dict[str, Any]:
+    return {
+        "updateSheetProperties": {
+            "properties": {
+                "sheetId": sheet_id,
+                "index": index,
+            },
+            "fields": "index",
+        }
+    }
+
+
 def request_for_latest_history_row(sheet_id: int, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     rows = history_rows(history)
     if len(rows) <= 2:
@@ -203,12 +238,19 @@ def build_payload(input_path: Path, history_path: Path, config_path: Path, appen
     snapshot_history_mode = mode
     if mode == "latest" and len(history) > 1 and not config.get("snapshot_history_seeded_at"):
         snapshot_history_mode = "full"
+    if mode == "latest" and config.get("portfolio_sheet_schema_version") != SHEET_SCHEMA_VERSION:
+        snapshot_history_mode = "full"
 
     rows_by_sheet = sheet_rows(snapshot, history, input_path, history_path, config["spreadsheet_url"])
 
     requests: list[dict[str, Any]] = []
-    for sheet_name in SHEETS:
-        sheet_id = int(config["sheet_ids"][sheet_name])
+    sheet_id_aliases: dict[str, str] = {}
+    for sheet_index, sheet_name in enumerate(SHEETS):
+        sheet_id, old_name = sheet_id_and_alias(config, sheet_name)
+        if old_name:
+            sheet_id_aliases[sheet_name] = old_name
+            requests.append(rename_sheet_request(sheet_id, sheet_name))
+        requests.append(reorder_sheet_request(sheet_id, sheet_index))
         if snapshot_history_mode == "latest" and sheet_name == "Snapshot History":
             requests.extend(request_for_latest_history_row(sheet_id, history))
         else:
@@ -219,6 +261,8 @@ def build_payload(input_path: Path, history_path: Path, config_path: Path, appen
         "spreadsheet_url": config["spreadsheet_url"],
         "mode": mode,
         "snapshot_history_mode": snapshot_history_mode,
+        "sheet_schema_version": SHEET_SCHEMA_VERSION,
+        "sheet_id_aliases": sheet_id_aliases,
         "requests": requests,
     }
 
